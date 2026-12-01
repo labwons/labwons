@@ -450,6 +450,22 @@ if (SERVICE === "marketmap"){
     }
   });  
 
+  // STATUS 항목을 실제 링크로 승격(서버 HTML 이 링크 없이 생성되어도 유지)
+  $('.service-status-values .service-status-value[data-ticker]').each(function() {
+    const ticker = $(this).attr('data-ticker');
+    if (!ticker || ticker === 'None' || this.tagName === 'A') return;
+    const link = document.createElement('a');
+    link.className = this.className;
+    link.setAttribute('data-ticker', ticker);
+    link.setAttribute('href', `/stocks/${ticker}/`);
+    link.setAttribute('target', '_blank');
+    link.setAttribute('rel', 'noopener');
+    link.style.textDecoration = 'none';
+    link.style.color = 'inherit';
+    while (this.firstChild) link.appendChild(this.firstChild);
+    this.parentNode.replaceChild(link, this);
+  });
+
   $('.service-status-value:not([href])').on('click', function() {
     window.open(`/stocks/${$(this).attr('data-ticker')}/`, '_blank');
   });
