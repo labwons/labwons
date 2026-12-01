@@ -450,7 +450,7 @@ if (SERVICE === "marketmap"){
     }
   });  
 
-  $('.service-status-value').on('click', function() {
+  $('.service-status-value:not([href])').on('click', function() {
     window.open(`/stocks/${$(this).attr('data-ticker')}/`, '_blank');
   });
 

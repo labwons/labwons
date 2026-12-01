@@ -8,6 +8,7 @@ pandas_datareader
 plotly
 pyarrow
 pykrx
+pylabwons>=1.3.19
 pytz
 requests
 rjsmin
