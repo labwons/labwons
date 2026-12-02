@@ -594,6 +594,13 @@ def fmt_price(v: float | None) -> str:
     return f"{v:,.0f}"
 
 
+def fmt_price_won(v: float | None) -> str:
+    """가격 + '원' 단위."""
+    if v is None:
+        return DASH
+    return f"{v:,.0f}원"
+
+
 def _fmt_jo_eok(eok: float, unit: str = "원") -> str:
     """억 단위 수 → 'n조 n억원' (comma 없음). 값이 0인 단위는 생략."""
     neg = eok < 0
@@ -631,6 +638,45 @@ def fmt_shares(v: Any) -> str:
         return str(v)
     mil = f / 1e6
     return f"{mil:.1f}백만주"
+
+
+# 회전율 척도 기준 (사용자 지정): 부진 <1% ≤ 적정 <5% ≤ 활발 <10% ≤ 집중 <30% ≤ 과도
+TURNOVER_SCALES = ((30.0, "과도"), (10.0, "집중"), (5.0, "활발"), (1.0, "적정"))
+
+
+def turnover_ratio(volume: Any, floating_shares: Any) -> float | None:
+    """회전율(%) = 최근 거래량 / 유동주식수 * 100 (반올림 전 raw 주수 기준).
+
+    유동주식수가 0이거나 결측이면 None.
+    """
+    try:
+        vol = float(volume)  # type: ignore[arg-type]
+        flt = float(floating_shares)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(vol) or not math.isfinite(flt) or flt <= 0:
+        return None
+    return vol / flt * 100.0
+
+
+def turnover_scale(ratio: float) -> str:
+    for threshold, label in TURNOVER_SCALES:
+        if ratio >= threshold:
+            return label
+    return "부진"
+
+
+def fmt_turnover(ratio: float | None) -> str:
+    """'회전율 n.nn% (척도)' — 표기값 반올림이 척도 경계를 넘지 않도록 소수점을 늘린다."""
+    if ratio is None:
+        return ""
+    scale = turnover_scale(ratio)
+    text = f"{ratio:,.2f}"
+    for digits in (2, 3, 4):  # 경계(1/5/10/30%)에서 반올림이 척도를 바꾸면 자릿수를 늘린다
+        text = f"{ratio:,.{digits}f}"
+        if turnover_scale(float(text.replace(",", ""))) == scale:
+            break
+    return f"회전율 {text}% ({scale})"
 
 
 def tone(v: float | None) -> str:
@@ -1014,12 +1060,22 @@ def _tiles(info: TickerInfo, tech: dict[str, Any], fund: dict[str, Any] | None) 
     floating_shares = nums.get("sharesFloating")
     floating_rate = nums.get("sharesFloatingRate")
     cap = close * shares if shares else None
-    # 2컬럼 × 3행: [시가총액|52주] → [발행주식수|유동주식수(유동주식비율)] → [외국인|배당]
+    volume = tech.get("vol_last")
+    ratio = turnover_ratio(volume, floating_shares)
+    # 2컬럼 × 3행: [시가총액|52주] → [발행주식수(유동주식비율)|거래량(회전율)] → [외국인|배당]
     items = [
         ("시가총액", fmt_cap(cap), ""),
-        ("52주 최고 / 최저", f"{fmt_price(tech['high52'])} / {fmt_price(tech['low52'])}", "최근 1년 일중 기준"),
-        ("발행주식수", fmt_shares(shares), ""),
-        ("유동주식수", fmt_shares(floating_shares), f"유동주식비율 {fmt_pct(floating_rate, 1)}" if floating_rate is not None else ""),
+        (
+            "52주 최고 / 최저",
+            f"{fmt_price_won(tech['high52'])} / {fmt_price_won(tech['low52'])}",
+            "",
+        ),
+        (
+            "발행주식수",
+            fmt_shares(shares),
+            f"유동주식비율 {fmt_pct(floating_rate, 1)}" if floating_rate is not None else "",
+        ),
+        ("거래량", fmt_shares(volume), fmt_turnover(ratio)),
         ("외국인 지분율", fmt_pct(nums.get("foreignRate"), 2), ""),
         ("배당수익률", fmt_pct(nums.get("fiscalDividendYield"), 2), f"DPS {fmt_price(nums.get('fiscalDps'))}원"),
     ]
