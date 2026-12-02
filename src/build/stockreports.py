@@ -29,6 +29,7 @@ import argparse
 import html
 import json
 import math
+import os
 import re
 import sys
 import time
@@ -141,6 +142,91 @@ def resolve_ticker(query: str) -> TickerInfo:
         preview = ", ".join(f"{r['종목']}({i})" for i, r in hit.head(8).iterrows())
         raise ValueError(f"'{q}' 에 해당하는 종목이 여러 개입니다: {preview} … 정확한 종목명이나 코드를 입력하세요.")
     raise ValueError(f"'{q}' 종목을 찾을 수 없습니다.")
+
+
+# --------------------------------------------------------------------------- #
+# 업종 / 섹터
+# --------------------------------------------------------------------------- #
+SECTOR_PARQUETS = (
+    REPO_ROOT / "src/fetch/market/parquet/sectorcomposition.parquet",
+    REPO_ROOT / "src/fetch/market/parquet/sector.parquet",
+)
+
+_sector_cache: dict[str, tuple[str, str]] | None = None
+
+
+def _sector_path() -> Path | None:
+    """업종/섹터 parquet 경로. LABWONS_SECTOR_PARQUET 환경변수 → 저장소 기본 경로 순."""
+    env = os.environ.get("LABWONS_SECTOR_PARQUET")
+    if env and Path(env).is_file():
+        return Path(env)
+    for path in SECTOR_PARQUETS:
+        if path.is_file():
+            return path
+    return None
+
+
+def load_sector_map() -> dict[str, tuple[str, str]]:
+    """티커 → (업종, 섹터). 파일이 없거나 읽지 못하면 빈 dict(전 종목 폴백)."""
+    global _sector_cache
+    if _sector_cache is not None:
+        return _sector_cache
+
+    out: dict[str, tuple[str, str]] = {}
+    path = _sector_path()
+    if path is None:
+        print("[warn] 업종/섹터 parquet 이 없습니다 (sector.parquet)", file=sys.stderr)
+        _sector_cache = out
+        return out
+
+    try:
+        df = pd.read_parquet(path)
+        if "ticker" in df.columns:
+            df = df.set_index("ticker")
+        keep = [c for c in ("industryName", "sectorName") if c in df.columns]
+        if not keep:
+            raise KeyError("industryName/sectorName 컬럼 없음")
+        # 스냅샷 날짜 컬럼이 있으면 최신 것만 남긴다
+        for stamp in ("date", "wicsDate"):
+            if stamp in df.columns:
+                df = df.sort_values(stamp)
+                df = df[~df.index.duplicated(keep="last")]
+                break
+        df = df[~df.index.duplicated(keep="last")]
+        for ticker, row in df.iterrows():
+            industry = str(row.get("industryName") or "").strip()
+            sector = str(row.get("sectorName") or "").strip()
+            if industry in ("nan", "None"):
+                industry = ""
+            if sector in ("nan", "None"):
+                sector = ""
+            if industry or sector:
+                out[str(ticker).zfill(6)] = (industry, sector)
+    except Exception as e:  # pragma: no cover - 파일 형식 변경/손상 대비
+        print(f"[warn] 업종/섹터 조회 실패 ({path.name}): {type(e).__name__}: {e}", file=sys.stderr)
+
+    _sector_cache = out
+    return out
+
+
+def sector_text(ticker: str) -> str:
+    """헤더 칩용 업종/섹터 표기. 데이터가 없으면 '업종 미분류'."""
+    industry, sector = load_sector_map().get(str(ticker).zfill(6), ("", ""))
+    if industry and sector and industry != sector:
+        return f"{industry} · {sector}"
+    return industry or sector or "업종 미분류"
+
+
+def _date_ymd(value: Any) -> str:
+    """20261201 / 2026.12.01 / 2026-12-01 → 2026-12-01."""
+    d = str(value or "").strip()
+    if not d:
+        return ""
+    if re.fullmatch(r"\d{8}", d):
+        return f"{d[:4]}-{d[4:6]}-{d[6:8]}"
+    if re.fullmatch(r"\d{4}[.-]\d{2}[.-]\d{2}", d):
+        return f"{d[:4]}-{d[5:7]}-{d[8:10]}"
+    return d
 
 
 # --------------------------------------------------------------------------- #
@@ -607,7 +693,7 @@ body{font-family:var(--font-family);color:var(--default-color);background:#fff}
 .r-chart{padding:16px 16px 6px}
 .r-legend{display:flex;flex-wrap:wrap;gap:14px;font-size:11.5px;color:#888;padding:2px 2px 8px}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:1px}
-#chart{width:100%;height:820px}
+#chart{width:100%;height:60dvh}
 .chart-fallback{display:none;padding:40px;text-align:center;color:#888;font-size:13px}
 
 /* tech cards */
@@ -724,7 +810,7 @@ body{font-family:var(--font-family);color:var(--default-color);background:#fff}
   .r-val{grid-template-columns:repeat(2,minmax(0,1fr))}
   .r-val .cell:nth-child(4n){border-right:1px solid #eef1f5}
   .r-val .cell:nth-child(2n){border-right:0}
-  #chart{height:720px}
+  #chart{height:60dvh}
 }
 @media (max-width:767px){
   .r-hero{padding:20px 18px}
@@ -746,7 +832,7 @@ body{font-family:var(--font-family);color:var(--default-color);background:#fff}
   .tablewrap tbody th{box-shadow:1px 0 0 #d7dbe3}
   .r-chart{padding:12px 10px 4px}
   .hint-touch{display:inline}
-  #chart{height:700px}
+  #chart{height:60dvh}
 }
 """
 
@@ -913,38 +999,12 @@ def _tiles(info: TickerInfo, tech: dict[str, Any], fund: dict[str, Any] | None) 
 
 
 def _hero(info: TickerInfo, tech: dict[str, Any], fund: dict[str, Any] | None) -> str:
-    n = (fund or {}).get("numbers") or {}
     chg, chg_pct = tech["change"], tech["change_pct"]
 
-    badges = []
-    if fund:
-        gb = n.get("ifrsType")
-        gb_txt = "연결재무제표" if gb == "D" else ("별도재무제표" if gb == "P" else fund.get("gb", "재무"))
-        badges.append(f'<span class="badge"><span class="k">재무</span><b>{esc(gb_txt)}</b></span>')
-        est = n.get("estimation")
-        if est is not None:
-            verdict = "적극매수" if est >= 4.5 else "매수" if est >= 3.5 else "중립" if est >= 2.5 else "매도"
-            badges.append(
-                f'<span class="badge"><span class="k">투자의견</span><b>{est:.1f}</b>'
-                f'<span style="color:#888">/ 5 · {verdict}</span></span>'
-            )
-        tp = n.get("targetPrice")
-        if tp:
-            upside = (tp / tech["last"] - 1.0) * 100.0
-            badges.append(
-                f'<span class="badge accent"><span class="k">목표주가</span><b>{fmt_price(tp)}원</b>'
-                f'<span style="color:#4154f1">{upside:+.1f}%</span></span>'
-            )
-        cnt = n.get("nOfEstimations")
-        if cnt:
-            badges.append(f'<span class="badge"><span class="k">추정기관</span><b>{cnt:.0f}곳</b></span>')
-    if not badges:
-        badges.append('<span class="badge"><span class="k">데이터</span><b>기본적 분석 데이터 없음</b></span>')
-
-    asof = f"시세 {esc(tech['asof_date'])} 종가"
-    if fund and fund.get("date"):
-        d = str(fund["date"])
-        asof += f" · FnGuide 기준일 {d[:4]}.{d[4:6]}.{d[6:8]}" if len(d) == 8 else f" · FnGuide 기준일 {d}"
+    asof = f"시세 {esc(tech['asof_date'])}"
+    fin_date = _date_ymd((fund or {}).get("date"))
+    if fin_date:
+        asof += f" / 재무 {esc(fin_date)}"
 
     return f"""
       <div class="r-hero">
@@ -952,16 +1012,15 @@ def _hero(info: TickerInfo, tech: dict[str, Any], fund: dict[str, Any] | None) -
           <div class="ids">
             <span class="chip mkt">{esc(info.market)}</span>
             <span class="chip">{esc(info.ticker)}</span>
-            <span class="chip">{esc(tech['range'])} 일봉</span>
+            <span class="chip">{esc(sector_text(info.ticker))}</span>
           </div>
           <h1>{esc(info.name)}</h1>
           <p class="r-meta">{asof}</p>
         </div>
         <div class="r-price">
           <div class="price">{fmt_price(tech['last'])}<span>원</span></div>
-          <div class="chg {tone(chg)}">{chg:+,.0f}원 ({fmt_pct(chg_pct, 2, sign=True)})<small>전일 대비</small></div>
+          <div class="chg {tone(chg)}">{chg:+,.0f}원 ({fmt_pct(chg_pct, 2, sign=True)})</div>
         </div>
-        <div class="badges">{''.join(badges)}</div>
         <div class="tiles">{_tiles(info, tech, fund)}</div>
       </div>"""
 
@@ -1348,13 +1407,15 @@ CHART_JS = r"""
       var n = D.dates.length;
       var from = isNarrow ? Math.max(0, n - 90) : Math.max(0, n - 140);
       var xr = [D.dates[from], D.dates[n - 1]];
+      // #chart 의 CSS 높이(60dvh)를 그대로 쓴다. 높이가 0으로 읽히면 60dvh 로 계산.
+      var chartH = el.clientHeight || Math.round(window.innerHeight * 0.6);
 
       var baseX = {type:'date', gridcolor:GRID, zeroline:false, showspikes:true,
                     spikecolor:'#98a3b8', spikethickness:1, spikedash:'dot', spikemode:'across'};
 
       var layout = {
-        height: isNarrow ? 620 : 820,
-        margin: {l:58, r:isNarrow ? 50 : 64, t:44, b:36},
+        height: chartH,
+        margin: {l: isNarrow ? 58 : 29, r:isNarrow ? 50 : 64, t:44, b:36},
         paper_bgcolor:'#fff', plot_bgcolor:'#fff',
         font:{family:CFG.font, size:11, color:'#444444'},
         showlegend:false,
@@ -1370,27 +1431,27 @@ CHART_JS = r"""
                      {count:6,label:'6M',step:'month',stepmode:'backward'},
                      {count:1,label:'1Y',step:'year',stepmode:'backward'},
                      {step:'all',label:'전체'}]}}),
-        yaxis: {domain:[0.585,1], anchor:'x',
+        yaxis: {domain:[0.517,1], anchor:'x',
           gridcolor:GRID, zeroline:false, tickformat:',.0f', side:'right', tickfont:{size:10}},
         xaxis2: Object.assign({}, baseX, {domain:[0,1], anchor:'y2', matches:'x', showticklabels:false, range:xr}),
-        yaxis2: {domain:[0.44,0.55], anchor:'x2',
+        yaxis2: {domain:[0.3965,0.477], anchor:'x2',
           gridcolor:GRID, zeroline:false, tickformat:',.0f', side:'right', tickfont:{size:10}},
         xaxis3: Object.assign({}, baseX, {domain:[0,1], anchor:'y3', matches:'x', showticklabels:false, range:xr}),
-        yaxis3: {domain:[0.265,0.395], anchor:'x3',
+        yaxis3: {domain:[0.23575,0.3565], anchor:'x3',
           gridcolor:GRID, zeroline:false, range:[0,100], tickvals:[0,30,50,70,100],
           side:'right', tickfont:{size:10}},
         xaxis4: Object.assign({}, baseX, {domain:[0,1], anchor:'y4', matches:'x', range:xr,
           tickformat:'%y.%m', tickfont:{size:10}}),
-        yaxis4: {domain:[0.075,0.22], anchor:'x4',
+        yaxis4: {domain:[0.075,0.19575], anchor:'x4',
           gridcolor:GRID, zeroline:false, side:'right', tickfont:{size:10}},
         annotations: [
           {xref:'paper', yref:'paper', x:0, y:1.004, xanchor:'left', yanchor:'bottom', text:'주가(원) · 일봉',
             showarrow:false, font:{size:10.5, color:'#888888'}},
-          {xref:'paper', yref:'paper', x:0, y:0.554, xanchor:'left', yanchor:'bottom', text:'거래량(만주)',
+          {xref:'paper', yref:'paper', x:0, y:0.481, xanchor:'left', yanchor:'bottom', text:'거래량(만주)',
             showarrow:false, font:{size:10.5, color:'#888888'}},
-          {xref:'paper', yref:'paper', x:0, y:0.399, xanchor:'left', yanchor:'bottom', text:'RSI(14)',
+          {xref:'paper', yref:'paper', x:0, y:0.3605, xanchor:'left', yanchor:'bottom', text:'RSI(14)',
             showarrow:false, font:{size:10.5, color:'#888888'}},
-          {xref:'paper', yref:'paper', x:0, y:0.224, xanchor:'left', yanchor:'bottom', text:'MACD(12, 26, 9)',
+          {xref:'paper', yref:'paper', x:0, y:0.19975, xanchor:'left', yanchor:'bottom', text:'MACD(12, 26, 9)',
             showarrow:false, font:{size:10.5, color:'#888888'}}
         ],
         shapes: [
@@ -1864,7 +1925,7 @@ def build_html(info: TickerInfo, df: pd.DataFrame, tech: dict[str, Any], fund: d
     if fund and fund.get("date"):
         d = str(fund["date"])
         if len(d) == 8:
-            fp_date = f"{d[:4]}.{d[4:6]}.{d[6:8]}"
+            fp_date = f"{d[:4]}-{d[4:6]}-{d[6:8]}"
 
     summary = _summary_sentence(info, tech, fund)
 
@@ -1903,7 +1964,7 @@ def build_html(info: TickerInfo, df: pd.DataFrame, tech: dict[str, Any], fund: d
         + f"""
 
             <div class="r-sec">
-              <div class="r-h"><h2>주가 · 기술적 지표</h2><span class="hint">일봉 · 수정주가 · 이동평균 / 볼린저 / 거래량 / RSI / MACD</span></div>
+              <div class="r-h"><h2>주가</h2></div>
               <div class="r-card r-chart">
                 <div class="r-legend">
                   <span><i class="dot" style="background:#C92A2A"></i>상승</span>
@@ -1957,8 +2018,8 @@ def build_html(info: TickerInfo, df: pd.DataFrame, tech: dict[str, Any], fund: d
             </div>
 
             <div class="r-notice">
-              <b>데이터 출처</b> · 일별 시세: KRX(pykrx) · 기업 개요/재무/컨센서스: FnGuide(pylabwons {esc(tech['pylabwons_version'])})<br>
-              <b>기준</b> · 시세 {esc(tech['asof_date'])} 종가 · FnGuide 스냅샷 {esc(fp_date or '-')} · 본 페이지 생성 {esc(tech['generated_at'])}<br>
+              <b>데이터 출처</b> · 일별 시세: KRX · 기업 개요/재무/컨센서스: FnGuide<br>
+              <b>기준</b> · 시세 {esc(tech['asof_date'])} / 재무 {esc(fp_date or '-')} · 페이지 생성일 {esc(tech['generated_at'])}<br>
               본 리포트는 공개 데이터를 정리한 참고 자료이며, 투자 권유나 매매 판단의 근거가 아닙니다. 모든 투자의 책임은 당사자에게 있습니다. 데이터의 정확성·완전성을 보장하지 않습니다.
             </div>
           </div>
@@ -2259,12 +2320,6 @@ def generate_report(info: TickerInfo, docs: Path, days: int = 800) -> tuple[Path
     first, lastd = raw.index[0], raw.index[-1]
     tech["range"] = f"{first:%Y.%m.%d} ~ {lastd:%Y.%m.%d}"
     tech["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
-    try:
-        from importlib.metadata import version
-
-        tech["pylabwons_version"] = version("pylabwons")
-    except Exception:
-        tech["pylabwons_version"] = "-"
 
     fund = fetch_fundamentals(info.ticker)
     doc = build_html(info, raw, tech, fund)
@@ -2314,12 +2369,6 @@ def main(argv: Iterable[str] | None = None) -> int:
             first, lastd = raw.index[0], raw.index[-1]
             tech["range"] = f"{first:%Y.%m.%d} ~ {lastd:%Y.%m.%d}"
             tech["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
-            try:
-                from importlib.metadata import version
-
-                tech["pylabwons_version"] = version("pylabwons")
-            except Exception:
-                tech["pylabwons_version"] = "-"
             fund = fetch_fundamentals(info.ticker)
             doc = build_html(info, raw, tech, fund)
             out = Path(args.out)
