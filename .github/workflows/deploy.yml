@@ -27,5 +27,8 @@ jobs:
       with:
         path: docs
 
+    - name: Wait for artifact indexing
+      run: sleep 15
+      
     - name: Deploy to GitHub Pages
       uses: actions/deploy-pages@v4
