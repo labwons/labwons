@@ -183,8 +183,7 @@ def load_sector_map() -> dict[str, tuple[str, str]]:
         df = pd.read_parquet(path)
         if "ticker" in df.columns:
             df = df.set_index("ticker")
-        keep = [c for c in ("industryName", "sectorName") if c in df.columns]
-        if not keep:
+        if not {"industryName", "sectorName"} & set(df.columns):
             raise KeyError("industryName/sectorName 컬럼 없음")
         # 스냅샷 날짜 컬럼이 있으면 최신 것만 남긴다
         for stamp in ("date", "wicsDate"):
