@@ -594,23 +594,31 @@ def fmt_price(v: float | None) -> str:
     return f"{v:,.0f}"
 
 
+def _fmt_jo_eok(eok: float, unit: str = "원") -> str:
+    """억 단위 수 → 'n조 n억원' (comma 없음). 값이 0인 단위는 생략."""
+    neg = eok < 0
+    eok_i = round(abs(eok))
+    jo, rest = divmod(eok_i, 10000)
+    parts = []
+    if jo:
+        parts.append(f"{jo}조")
+    if rest or not jo:
+        parts.append(f"{rest if jo else eok_i}억")
+    return ("-" if neg else "") + " ".join(parts) + unit
+
+
 def fmt_cap(v: float | None) -> str:
-    """시가총액(원) → 조/억 표기."""
+    """시가총액(원) → 'n조 n억원' 표기 (comma 없음)."""
     if not v:
         return DASH
-    jo = v / 1e12
-    if jo >= 1:
-        return f"{jo:,.1f}조원"
-    return f"{v / 1e8:,.0f}억원"
+    return _fmt_jo_eok(v / 1e8)
 
 
 def fmt_eok(v: float | None) -> str:
-    """억원 단위 금액 → 조/억 표기."""
+    """억원 단위 금액 → 'n조 n억원' 표기 (comma 없음)."""
     if v is None:
         return DASH
-    if abs(v) >= 10000:
-        return f"{v / 10000:,.1f}조원"
-    return f"{v:,.0f}억원"
+    return _fmt_jo_eok(v)
 
 
 def tone(v: float | None) -> str:
@@ -645,6 +653,7 @@ body{font-family:var(--font-family);color:var(--default-color);background:#fff}
 }
 .r-hero-main{min-width:0}
 .r-hero h1{margin:6px 0 0;font-size:32px;line-height:1.2;font-weight:800;letter-spacing:-.6px;color:var(--nav-color)}
+.r-hero h1 .code{font-size:.5em;font-weight:700;letter-spacing:0;color:#888;vertical-align:baseline;margin-left:8px}
 .r-hero .ids{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .chip{
   display:inline-flex;align-items:center;padding:2px 10px;border-radius:999px;
@@ -652,8 +661,9 @@ body{font-family:var(--font-family);color:var(--default-color);background:#fff}
   border:1px solid #e3e8f0;
 }
 .chip.mkt{background:#eef2fa;color:var(--nav-color);border-color:#d8e0f0}
-.r-meta{font-size:12.5px;color:#888;margin:10px 0 0}
 .r-price{text-align:right;min-width:230px;margin-left:auto}
+.r-price .price-row{display:flex;justify-content:flex-end;align-items:baseline;gap:10px}
+.r-price .asof{font-size:12.5px;font-weight:600;color:lightgrey;white-space:nowrap}
 .r-price .price{font-size:34px;font-weight:800;letter-spacing:-.8px;line-height:1.1;color:var(--nav-color)}
 .r-price .price span{font-size:17px;font-weight:700;margin-left:2px;color:var(--default-color)}
 .r-price .chg{font-size:14.5px;font-weight:700;margin-top:6px}
@@ -670,8 +680,8 @@ body{font-family:var(--font-family);color:var(--default-color);background:#fff}
 .badge.accent{background:#eef2fa;border-color:#d8e0f0}
 
 .tiles{
-  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;width:100%;
-  margin-top:20px;border-top:1px solid #eef1f5;padding-top:18px;
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;width:100%;
+  margin-top:10px;border-top:1px solid #eef1f5;padding-top:9px;
 }
 .tile{padding:2px 0;min-width:0}
 .tile .k{font-size:11.5px;color:#888;font-weight:600;letter-spacing:.2px}
@@ -815,6 +825,7 @@ body{font-family:var(--font-family);color:var(--default-color);background:#fff}
   .r-hero{padding:20px 18px}
   .r-hero h1{font-size:24px}
   .r-price{text-align:left;min-width:0;margin-left:0;width:100%}
+  .r-price .price-row{justify-content:flex-start}
   .r-price .price{font-size:28px}
   .r-tech{grid-template-columns:1fr}
   .r-rets{grid-template-columns:repeat(3,minmax(0,1fr))}
@@ -977,9 +988,10 @@ AD_CONTENT = """    <section class="section section-flow">
 
 
 def _tile(k: str, v: str, s: str = "") -> str:
+    sub = f'<div class="s">{esc(s)}</div>' if s else ""
     return (
         f'<div class="tile"><div class="k">{esc(k)}</div>'
-        f'<div class="v">{esc(v)}</div><div class="s">{esc(s)}</div></div>'
+        f'<div class="v">{esc(v)}</div>{sub}</div>'
     )
 
 
@@ -988,36 +1000,39 @@ def _tiles(info: TickerInfo, tech: dict[str, Any], fund: dict[str, Any] | None) 
     close = tech["last"]
     shares = nums.get("sharesOutstanding")
     cap = close * shares if shares else None
+    # 2컬럼 × 3행: [시가총액|52주] → [발행주식수|비움] → [외국인|배당]
     items = [
-        ("시가총액", fmt_cap(cap), f"발행주식수 {fmt_int(shares)}주"),
+        ("시가총액", fmt_cap(cap), ""),
         ("52주 최고 / 최저", f"{fmt_price(tech['high52'])} / {fmt_price(tech['low52'])}", "최근 1년 일중 기준"),
-        ("외국인 지분율", fmt_pct(nums.get("foreignRate"), 2), f"52주 베타 {fmt_num(nums.get('beta'), 2)}"),
+        ("발행주식수", f"{fmt_int(shares)}주", f"유동주식비율 {fmt_pct(nums.get('sharesFloatingRate'), 1)}"),
+        None,  # 2행 우측 빈칸: 발행주식수 행이 두 그룹 사이에 놓이게 하는 스페이서
+        ("외국인 지분율", fmt_pct(nums.get("foreignRate"), 2), ""),
         ("배당수익률", fmt_pct(nums.get("fiscalDividendYield"), 2), f"DPS {fmt_price(nums.get('fiscalDps'))}원"),
     ]
-    return "".join(_tile(*item) for item in items)
+    return "".join(
+        '<div class="tile tile-empty" aria-hidden="true"></div>' if item is None else _tile(*item)
+        for item in items
+    )
 
 
 def _hero(info: TickerInfo, tech: dict[str, Any], fund: dict[str, Any] | None) -> str:
     chg, chg_pct = tech["change"], tech["change_pct"]
-
-    asof = f"시세 {esc(tech['asof_date'])}"
-    fin_date = _date_ymd((fund or {}).get("date"))
-    if fin_date:
-        asof += f" / 재무 {esc(fin_date)}"
+    asof = _date_ymd(tech["asof_date"])
 
     return f"""
       <div class="r-hero">
         <div class="r-hero-main">
           <div class="ids">
             <span class="chip mkt">{esc(info.market)}</span>
-            <span class="chip">{esc(info.ticker)}</span>
             <span class="chip">{esc(sector_text(info.ticker))}</span>
           </div>
-          <h1>{esc(info.name)}</h1>
-          <p class="r-meta">{asof}</p>
+          <h1>{esc(info.name)}<span class="code">{esc(info.ticker)}</span></h1>
         </div>
         <div class="r-price">
-          <div class="price">{fmt_price(tech['last'])}<span>원</span></div>
+          <div class="price-row">
+            <div class="price">{fmt_price(tech['last'])}<span>원</span></div>
+            <span class="asof">기준일 {esc(asof)}</span>
+          </div>
           <div class="chg {tone(chg)}">{chg:+,.0f}원 ({fmt_pct(chg_pct, 2, sign=True)})</div>
         </div>
         <div class="tiles">{_tiles(info, tech, fund)}</div>
