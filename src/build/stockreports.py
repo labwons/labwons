@@ -621,6 +621,18 @@ def fmt_eok(v: float | None) -> str:
     return _fmt_jo_eok(v)
 
 
+def fmt_shares(v: Any) -> str:
+    """주식수 → 'n.n백만주' 표기 (1백만주 = 1,000,000주)."""
+    if v is None or pd.isna(v):
+        return DASH
+    try:
+        f = float(v)
+    except (ValueError, TypeError):
+        return str(v)
+    mil = f / 1e6
+    return f"{mil:.1f}백만주"
+
+
 def tone(v: float | None) -> str:
     if v is None or v == 0:
         return "flat"
@@ -663,10 +675,10 @@ body{font-family:var(--font-family);color:var(--default-color);background:#fff}
 .chip.mkt{background:#eef2fa;color:var(--nav-color);border-color:#d8e0f0}
 .r-price{text-align:right;min-width:230px;margin-left:auto}
 .r-price .price-row{display:flex;justify-content:flex-end;align-items:baseline;gap:10px}
-.r-price .asof{font-size:12.5px;font-weight:600;color:lightgrey;white-space:nowrap}
+.r-price .asof{font-size:12.5px;font-weight:600;color:lightgrey;white-space:nowrap;margin-top:4px}
 .r-price .price{font-size:34px;font-weight:800;letter-spacing:-.8px;line-height:1.1;color:var(--nav-color)}
 .r-price .price span{font-size:17px;font-weight:700;margin-left:2px;color:var(--default-color)}
-.r-price .chg{font-size:14.5px;font-weight:700;margin-top:6px}
+.r-price .chg{font-size:14.5px;font-weight:700}
 .r-price .chg small{font-size:11.5px;font-weight:600;color:#888;margin-left:2px}
 .up{color:#C92A2A}.down{color:#1861A8}.flat{color:#888}
 
@@ -999,13 +1011,15 @@ def _tiles(info: TickerInfo, tech: dict[str, Any], fund: dict[str, Any] | None) 
     nums = (fund or {}).get("numbers") or {}
     close = tech["last"]
     shares = nums.get("sharesOutstanding")
+    floating_shares = nums.get("sharesFloating")
+    floating_rate = nums.get("sharesFloatingRate")
     cap = close * shares if shares else None
-    # 2컬럼 × 3행: [시가총액|52주] → [발행주식수|비움] → [외국인|배당]
+    # 2컬럼 × 3행: [시가총액|52주] → [발행주식수|유동주식수(유동주식비율)] → [외국인|배당]
     items = [
         ("시가총액", fmt_cap(cap), ""),
         ("52주 최고 / 최저", f"{fmt_price(tech['high52'])} / {fmt_price(tech['low52'])}", "최근 1년 일중 기준"),
-        ("발행주식수", f"{fmt_int(shares)}주", f"유동주식비율 {fmt_pct(nums.get('sharesFloatingRate'), 1)}"),
-        None,  # 2행 우측 빈칸: 발행주식수 행이 두 그룹 사이에 놓이게 하는 스페이서
+        ("발행주식수", fmt_shares(shares), ""),
+        ("유동주식수", fmt_shares(floating_shares), f"유동주식비율 {fmt_pct(floating_rate, 1)}" if floating_rate is not None else ""),
         ("외국인 지분율", fmt_pct(nums.get("foreignRate"), 2), ""),
         ("배당수익률", fmt_pct(nums.get("fiscalDividendYield"), 2), f"DPS {fmt_price(nums.get('fiscalDps'))}원"),
     ]
@@ -1017,7 +1031,8 @@ def _tiles(info: TickerInfo, tech: dict[str, Any], fund: dict[str, Any] | None) 
 
 def _hero(info: TickerInfo, tech: dict[str, Any], fund: dict[str, Any] | None) -> str:
     chg, chg_pct = tech["change"], tech["change_pct"]
-    asof = _date_ymd(tech["asof_date"])
+    asof_date = tech.get("asof_date")
+    asof_text = f"{_date_ymd(asof_date)} 15:30 기준" if asof_date else ""
 
     return f"""
       <div class="r-hero">
@@ -1031,9 +1046,9 @@ def _hero(info: TickerInfo, tech: dict[str, Any], fund: dict[str, Any] | None) -
         <div class="r-price">
           <div class="price-row">
             <div class="price">{fmt_price(tech['last'])}<span>원</span></div>
-            <span class="asof">기준일 {esc(asof)}</span>
+            <div class="chg {tone(chg)}">{chg:+,.0f}원 ({fmt_pct(chg_pct, 2, sign=True)})</div>
           </div>
-          <div class="chg {tone(chg)}">{chg:+,.0f}원 ({fmt_pct(chg_pct, 2, sign=True)})</div>
+          <div class="asof">{esc(asof_text)}</div>
         </div>
         <div class="tiles">{_tiles(info, tech, fund)}</div>
       </div>"""
@@ -1240,7 +1255,7 @@ def _valuation_grid(fund: dict[str, Any] | None, tech: dict[str, Any]) -> str:
              f"현재가 대비 {fmt_pct((n['targetPrice'] / close - 1) * 100, 1, sign=True) if n.get('targetPrice') else DASH}"),
         cell("투자의견 / 추정기관", f"{fmt_num(n.get('estimation'), 1)} / {fmt_int(n.get('nOfEstimations'))}곳", "5점 척도 · 컨센서스"),
         cell("시가총액", fmt_cap(cap), f"종가 {fmt_price(close)}원 기준"),
-        cell("발행주식수", f"{fmt_int(shares)}주", f"유동주식비율 {fmt_pct(n.get('sharesFloatingRate'), 1)}"),
+        cell("발행주식수", fmt_shares(shares), f"유동주식비율 {fmt_pct(n.get('sharesFloatingRate'), 1)}"),
         cell("외국인 지분율", fmt_pct(n.get("foreignRate"), 2), f"52주 베타 {fmt_num(n.get('beta'), 2)}"),
         cell("부채비율", fmt_pct(fy.get("debt_ratio") or n.get("fiscalDebtRatio"), 2),
              f"자본총계 {fmt_eok(fy.get('equity') or n.get('fiscalCapital'))}"),
