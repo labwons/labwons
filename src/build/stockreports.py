@@ -2337,6 +2337,7 @@ def fetch_ohlcv(ticker: str, days: int = 800) -> pd.DataFrame:
 STATUS_RE = re.compile(r'<div class="service-status-value" data-ticker="(\d{6})">(.*?)</div>', re.S)
 STATUS_LINKED_RE = re.compile(r'<a class="service-status-value" data-ticker="(\d{6})"[^>]*>(.*?)</a>', re.S)
 STATUS_NAME_RE = re.compile(r"<span>(.*?)</span>", re.S)
+TICKER_DIR_RE = re.compile(r"\d{6}")
 
 
 def status_items(html_text: str) -> list[tuple[str, str]]:
@@ -2357,6 +2358,23 @@ def status_items(html_text: str) -> list[tuple[str, str]]:
             found.append((match.start(), ticker, name))
     found.sort(key=lambda item: item[0])
     return [(ticker, name) for _pos, ticker, name in found]
+
+
+def existing_stock_items(docs: Path) -> list[tuple[str, str]]:
+    """`docs/stocks/` 에 이미 생성된 종목 (티커, "") 목록. 티커 오름차순.
+
+    STATUS 섹션에서 빠진 종목도 매 배치마다 최신 시세·최신 UI 로 갱신하기 위해 쓴다.
+    6자리 숫자 디렉터리 가운데 `index.html` 이 있는 것만 대상으로 하며, 종목명은 비워
+    두어 `resolve_or_fallback(ticker, "")` 이 상장 목록/`pykrx` 에서 해석하게 한다.
+    """
+    stocks = docs / "stocks"
+    if not stocks.is_dir():
+        return []
+    return [
+        (child.name, "")
+        for child in sorted(stocks.iterdir(), key=lambda p: p.name)
+        if child.is_dir() and TICKER_DIR_RE.fullmatch(child.name) and (child / "index.html").is_file()
+    ]
 
 
 def linkify_status(index: Path) -> int:
@@ -2424,7 +2442,7 @@ def _headline(info: TickerInfo, tech: dict[str, Any]) -> str:
 
 def main(argv: Iterable[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="종목 분석 HTML 리포트 배치 생성기 (labwons.com)")
-    ap.add_argument("query", nargs="?", help="종목코드(000660) 또는 종목명(SK하이닉스). 생략하면 STATUS 섹션 전체")
+    ap.add_argument("query", nargs="?", help="종목코드(000660) 또는 종목명(SK하이닉스). 생략하면 STATUS 섹션 + 기존 종목 전체")
     ap.add_argument("--docs", default=str(DEFAULT_DOCS), help="docs 디렉터리 (기본: 저장소의 docs)")
     ap.add_argument("--only", help="쉼표로 구분한 종목코드 목록 (STATUS 섹션 중 일부만 생성)")
     ap.add_argument("--days", type=int, default=800, help="시세 조회 기간(일). 기본 800")
@@ -2499,8 +2517,16 @@ def main(argv: Iterable[str] | None = None) -> int:
     if args.only:
         wanted = {t.strip() for t in args.only.split(",") if t.strip()}
         items = [item for item in items if item[0] in wanted]
+    else:
+        # STATUS 에서 빠진 기존 종목(docs/stocks/{ticker}/)도 함께 갱신한다.
+        # 중복은 STATUS 항목을 우선하고(종목명 유지), 새 종목은 티커 순으로 뒤에 붙인다.
+        known = {ticker for ticker, _name in items}
+        added = [item for item in existing_stock_items(docs) if item[0] not in known]
+        if added:
+            print(f"[status] STATUS 외 기존 종목 {len(added)}개 추가: " + ", ".join(t for t, _ in added))
+        items = items + added
     if not items:
-        print("[status] STATUS 섹션에서 종목을 찾지 못했습니다.")
+        print("[status] 생성할 종목을 찾지 못했습니다.")
         return 0
 
     print(f"[status] 대상 종목 {len(items)}개: " + ", ".join(f"{t}({n})" if n else t for t, n in items))
