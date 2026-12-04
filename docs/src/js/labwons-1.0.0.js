@@ -357,7 +357,9 @@ if (SERVICE === "marketmap"){
       data.values.push(obj.size);
       if (obj[key] === null) {
         if (key.endsWith('Pe')){
-          data.text.push('(적자)');
+          // 적자(EPS < 0)와 미제공(데이터 없음)은 JSON 의 ${key}Status 로 구분한다.
+          // 상태 값이 없는 예전 데이터는 기존 표시(적자)를 유지한다.
+          data.text.push(obj[key + 'Status'] === '미제공' ? '(미제공)' : '(적자)');
         } else {
           data.text.push('(미제공)');
         }
